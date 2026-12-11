@@ -1,0 +1,191 @@
+@font-face {
+  font-family: 'Comic Sans Mono';
+  src: url('/fonts/ComicMono.ttf') format('truetype');
+  font-weight: normal;
+  font-style: normal;
+}
+
+@font-face {
+  font-family: 'Comic Sans Mono';
+  src: url('/fonts/ComicMono-Bold.ttf') format('truetype');
+  font-weight: bold;
+  font-style: normal;
+}
+
+:root {
+  --title-font: 'Comic Sans MS', 'Comic Neue', cursive;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: #000;
+  color: #fff;
+  font-family: 'Comic Sans Mono', monospace;
+  text-transform: lowercase;
+}
+
+body {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow-x: hidden;
+  cursor: crosshair;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#ripples {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  z-index: 0;
+  pointer-events: none;
+}
+
+main,
+footer {
+  position: relative;
+  z-index: 1;
+  text-align: center;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4vh 6vw 0;
+}
+
+.title {
+  margin: 0;
+  font-family: var(--title-font);
+  font-weight: 700;
+  font-size: clamp(3.25rem, 11vw, 7.5rem);
+  line-height: 1;
+  color: #fff;
+  user-select: none;
+}
+
+.title span {
+  display: inline-block;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  transform-origin: 50% 80%;
+}
+
+.byline {
+  margin: 0.9rem 0 0;
+  font-size: clamp(0.95rem, 2.4vw, 1.2rem);
+  color: #fff;
+}
+
+#bot {
+  width: min(80vw, 48vh, 440px);
+  aspect-ratio: 1;
+  margin-top: 1vh;
+  filter: drop-shadow(0 0 36px rgba(255, 255, 255, 0.12));
+  cursor: pointer;
+}
+
+#bot {
+  position: relative;
+}
+
+#bot canvas {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+#bot canvas.whoosh {
+  position: absolute;
+  z-index: 0;
+  left: -40%;
+  top: -40%;
+  width: 180%;
+  height: 180%;
+  pointer-events: none;
+}
+
+#cursor {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html.custom-cursor,
+  html.custom-cursor * {
+    cursor: none !important;
+  }
+
+  html.custom-cursor #cursor {
+    display: block;
+  }
+}
+
+#cursor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 10;
+  width: 1em;
+  height: 1em;
+  font-family: 'Comic Sans Mono', monospace;
+  font-weight: bold;
+  font-size: 30px;
+  line-height: 1em;
+  text-align: center;
+  pointer-events: none;
+  user-select: none;
+  color: #fff;
+  text-shadow: 0 0 2px #000, 0 0 1px #000;
+  opacity: 0;
+  transition: opacity 150ms;
+  will-change: transform;
+}
+
+#cursor.visible {
+  opacity: 1;
+}
+
+footer {
+  padding: 3vh 0 4vh;
+}
+
+#shuffle {
+  display: inline-flex;
+  padding: 10px;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  opacity: 0.85;
+  transition: opacity 150ms, transform 250ms;
+}
+
+#shuffle:hover {
+  opacity: 1;
+  transform: scale(1.1);
+}
+
+#shuffle:disabled {
+  opacity: 0.35;
+  transform: none;
+}
+
+#shuffle:focus-visible {
+  outline: 1px dotted #fff;
+  outline-offset: 2px;
+}
