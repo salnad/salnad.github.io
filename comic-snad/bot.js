@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createFace, FACES, OTHER_FACES, state, setFace, blink, rand, damp, easeOutBack } from './face.js';
 import { GLYPH_CELL } from './glyphs.js';
-import { createGlobe, createDisc, createCube } from './forms.js';
+import { createGlobe, createDisc, createCalculator } from './forms.js';
 
 const SHUFFLE_TIME = 1.7;
 const SHUFFLE_TURNS = 5;
@@ -141,7 +141,7 @@ async function main() {
   const spinner = new THREE.Group();
   ball.add(spinner);
 
-  const forms = [createGlobe(face.texture), createDisc(face.texture), createCube(face.texture)];
+  const forms = [createGlobe(face.texture), createDisc(face.texture), createCalculator(face.texture)];
   for (const form of forms) {
     form.group.visible = false;
     spinner.add(form.group);

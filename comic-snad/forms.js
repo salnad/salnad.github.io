@@ -1,9 +1,10 @@
-// The shapes the bot can take: a low-poly globe, a CD, and a Rubik's cube.
+// The shapes the bot can take: a low-poly globe, a CD, and a graphing calculator.
 // Each form is roughly radius 1 around its group's origin and returns
 // { group, glyphs, update?(now, dt, tilt), onEnter?(now), poke?(now) }.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { FW, FH, damp } from './face.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { FW, FH } from './face.js';
 import { createGlyphLayer, GLYPH_CELL } from './glyphs.js';
 
 const faceMaterial = (texture) =>
@@ -317,205 +318,248 @@ export function createDisc(faceTexture) {
 }
 
 // ---------------------------------------------------------------------------
-// Rubik's cube: 26 cubies that can scramble and then solve themselves.
+// Graphing calculator: a black-and-white TI-84 with the face on its screen.
 // ---------------------------------------------------------------------------
-const CUBIE = 0.46;
-const SPACING = 0.48;
-const CUBE_HALF = SPACING * 1.5;
-const MOVE_TIME = 0.065;
-const SCRAMBLE_MOVES = 10;
-// matched to the comic.snad title letters
-const STICKER_COLORS = {
-  px: 0xf53d3d, // red, like the "c"
-  nx: 0xf5aa3d, // orange, like the "o"
-  py: 0x583df5, // indigo, like the "n"
-  ny: 0x66f53d, // green, like the "i"
-  pz: 0xf7f7f2, // white (front, where the face is)
-  nz: 0xf1c231, // gold, like the "m"
-};
-const AXES = ['x', 'y', 'z'];
+const CALC_W = 1.08;
+const CALC_H = 1.72;
+const CALC_D = 0.16;
+const FRONT = CALC_D / 2;
+const SCREEN = { w: 0.76, h: 0.4, y: 0.54 };
+const KEY_TOP_ROW = 0.13;
+const KEY_PITCH_Y = 0.094;
+const KEY_PITCH_X = 0.18;
+const KEY_W = 0.142;
+const KEY_DEPTH = 0.03;
+const PRESS_TIME = 0.14;
 
-const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+// [label, column, row, white?]; rows 1-2 leave columns 3-4 for the arrow pad
+const KEYS = [
+  ...['y=', 'window', 'zoom', 'trace', 'graph'].map((l, c) => [l, c, 0, true]),
+  ['2nd', 0, 1, true], ['mode', 1, 1], ['del', 2, 1],
+  ['alpha', 0, 2], ['x,t,θ,n', 1, 2], ['stat', 2, 2],
+  ...['math', 'apps', 'prgm', 'vars', 'clear'].map((l, c) => [l, c, 3]),
+  ...['x⁻¹', 'sin', 'cos', 'tan', '^'].map((l, c) => [l, c, 4]),
+  ...['x²', ',', '(', ')', '÷'].map((l, c) => [l, c, 5]),
+  ['log', 0, 6], ['7', 1, 6, true], ['8', 2, 6, true], ['9', 3, 6, true], ['×', 4, 6],
+  ['ln', 0, 7], ['4', 1, 7, true], ['5', 2, 7, true], ['6', 3, 7, true], ['−', 4, 7],
+  ['sto→', 0, 8], ['1', 1, 8, true], ['2', 2, 8, true], ['3', 3, 8, true], ['+', 4, 8],
+  ['on', 0, 9], ['0', 1, 9, true], ['.', 2, 9, true], ['(−)', 3, 9, true], ['enter', 4, 9, true],
+];
+const ARROWS = [
+  ['▲', 0, 1],
+  ['▼', 0, -1],
+  ['◀', -1, 0],
+  ['▶', 1, 0],
+];
+const LABEL_FONT = "'Comic Sans MS', 'Comic Neue', cursive";
 
-function snapCubie(cubie) {
-  cubie.position.set(
-    Math.round(cubie.position.x / SPACING) * SPACING,
-    Math.round(cubie.position.y / SPACING) * SPACING,
-    Math.round(cubie.position.z / SPACING) * SPACING,
-  );
-  const m = new THREE.Matrix4().makeRotationFromQuaternion(cubie.quaternion);
-  m.elements = m.elements.map((e) => Math.round(e));
-  cubie.quaternion.setFromRotationMatrix(m);
+function roundedRect(w, h, r) {
+  const s = new THREE.Shape();
+  const x = -w / 2;
+  const y = -h / 2;
+  s.moveTo(x + r, y);
+  s.lineTo(x + w - r, y);
+  s.quadraticCurveTo(x + w, y, x + w, y + r);
+  s.lineTo(x + w, y + h - r);
+  s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  s.lineTo(x + r, y + h);
+  s.quadraticCurveTo(x, y + h, x, y + h - r);
+  s.lineTo(x, y + r);
+  s.quadraticCurveTo(x, y, x + r, y);
+  return new THREE.ShapeGeometry(s, 6);
 }
 
-export function createCube(faceTexture) {
-  // the shuffle animates root's scale, so the cube's own pose lives on group
-  const root = new THREE.Group();
-  const group = new THREE.Group();
-  root.add(group);
-  // a three-quarter view so it reads as a chunky block; centered, since its
-  // bottom corner would dip out of frame if it sat on the floor
-  group.position.y = 0.06;
-  group.rotation.set(0.32, -0.42, 0, 'YXZ');
-  group.scale.setScalar(0.86);
+// All key labels share one canvas; each key's label plane maps to its own cell.
+function createLabelAtlas(labels) {
+  const cellW = 128;
+  const cellH = 64;
+  const cols = 8;
+  const rows = Math.ceil(labels.length / cols);
+  const canvas = document.createElement('canvas');
+  canvas.width = cols * cellW;
+  canvas.height = rows * cellH;
+  const ctx = canvas.getContext('2d');
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
 
-  const plastic = new THREE.MeshStandardMaterial({ color: 0x0b0b0b, roughness: 1, metalness: 0, flatShading: true });
-  const boxGeometry = new THREE.BoxGeometry(CUBIE, CUBIE, CUBIE);
-  const stickerGeometry = new THREE.PlaneGeometry(CUBIE * 0.84, CUBIE * 0.84);
-  const stickerMaterials = Object.fromEntries(
-    Object.entries(STICKER_COLORS).map(([k, color]) => [
-      k,
-      new THREE.MeshStandardMaterial({ color, roughness: 1, metalness: 0, flatShading: true, envMapIntensity: 0.4 }),
-    ]),
-  );
-  const faceNormals = {
-    px: new THREE.Vector3(1, 0, 0),
-    nx: new THREE.Vector3(-1, 0, 0),
-    py: new THREE.Vector3(0, 1, 0),
-    ny: new THREE.Vector3(0, -1, 0),
-    pz: new THREE.Vector3(0, 0, 1),
-    nz: new THREE.Vector3(0, 0, -1),
-  };
-  const zAxis = new THREE.Vector3(0, 0, 1);
-
-  const cubies = [];
-  for (const x of [-1, 0, 1]) {
-    for (const y of [-1, 0, 1]) {
-      for (const z of [-1, 0, 1]) {
-        if (!x && !y && !z) continue;
-        const cubie = new THREE.Group();
-        cubie.position.set(x * SPACING, y * SPACING, z * SPACING);
-        cubie.add(new THREE.Mesh(boxGeometry, plastic));
-        const coord = { x, y, z };
-        for (const [key, n] of Object.entries(faceNormals)) {
-          const axis = AXES[Math.abs(n.x) ? 0 : Math.abs(n.y) ? 1 : 2];
-          if (coord[axis] !== n[axis]) continue;
-          const sticker = new THREE.Mesh(stickerGeometry, stickerMaterials[key]);
-          sticker.quaternion.setFromUnitVectors(zAxis, n);
-          sticker.position.copy(n).multiplyScalar(CUBIE / 2 + 0.002);
-          cubie.add(sticker);
-        }
-        group.add(cubie);
-        cubies.push(cubie);
-      }
-    }
+  function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    labels.forEach(({ text, dark }, i) => {
+      const size = text.length > 4 ? 26 : text.length > 2 ? 32 : 42;
+      ctx.font = `bold ${size}px ${LABEL_FONT}`;
+      ctx.fillStyle = dark ? '#111' : '#f4f4f0';
+      ctx.fillText(text, (i % cols + 0.5) * cellW, (Math.floor(i / cols) + 0.5) * cellH + 2, cellW - 12);
+    });
+    texture.needsUpdate = true;
   }
+  draw();
+  document.fonts?.load(`bold 32px ${LABEL_FONT}`).then(draw, () => {});
+
+  // uv rectangle of label i
+  const uvFor = (i) => ({
+    u0: (i % cols) / cols,
+    u1: (i % cols + 1) / cols,
+    v0: 1 - (Math.floor(i / cols) + 1) / rows,
+    v1: 1 - Math.floor(i / cols) / rows,
+  });
+  return { texture, uvFor, aspect: cellW / cellH };
+}
+
+function labelGeometry(width, height, { u0, u1, v0, v1 }) {
+  const plane = new THREE.PlaneGeometry(width, height);
+  const uv = plane.attributes.uv;
+  for (let i = 0; i < uv.count; i++) {
+    uv.setXY(i, u0 + uv.getX(i) * (u1 - u0), v0 + uv.getY(i) * (v1 - v0));
+  }
+  return plane;
+}
+
+export function createCalculator(faceTexture) {
+  const group = new THREE.Group();
+  group.position.y = 0.04;
+  group.rotation.set(0.1, -0.28, 0, 'YXZ');
+  group.scale.setScalar(1.04);
+
+  const black = new THREE.MeshStandardMaterial({ color: 0x141414, roughness: 0.55, metalness: 0 });
+  group.add(new THREE.Mesh(new RoundedBoxGeometry(CALC_W, CALC_H, CALC_D, 4, 0.07), black));
+
+  // screen: a dark bezel, a pale lcd, and a little printed name under it
+  const bezel = new THREE.Mesh(
+    roundedRect(SCREEN.w + 0.14, SCREEN.h + 0.2, 0.05),
+    new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 0.7 }),
+  );
+  bezel.position.set(0, SCREEN.y - 0.04, FRONT + 0.001);
+  group.add(bezel);
+
+  const lcd = new THREE.Mesh(
+    roundedRect(SCREEN.w, SCREEN.h, 0.02),
+    new THREE.MeshStandardMaterial({ color: 0xdcddd6, roughness: 0.9, emissive: 0x6d6e69 }),
+  );
+  lcd.position.set(0, SCREEN.y, FRONT + 0.002);
+  group.add(lcd);
 
   // The face's ink spans about 420 x 400 px of the face canvas, a little below
-  // its middle; scale it to ~70% of the center sticker and re-center it.
-  const inkWidth = CUBIE * 0.84 * 0.7;
+  // its middle; size it to fit the screen with a margin and re-center it.
+  const inkWidth = SCREEN.w * 0.38;
   const faceWidth = (inkWidth * FW) / 420;
-  const faceMat = faceMaterial(faceTexture);
-  const face = new THREE.Mesh(new THREE.PlaneGeometry(faceWidth, (faceWidth * FH) / FW), faceMat);
-  face.position.y = (faceWidth / FW) * 12;
-  face.position.z = CUBE_HALF - SPACING / 2 + CUBIE / 2 + 0.006;
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(faceWidth, (faceWidth * FH) / FW), faceMaterial(faceTexture));
+  face.position.set(0, SCREEN.y + (faceWidth / FW) * 12, FRONT + 0.004);
   face.renderOrder = 2;
   group.add(face);
 
-  // glyphs: one 512px tile per side, packed 3x2 on a single canvas
-  const tile = 512;
-  const glyphs = createGlyphLayer(tile * 3, tile * 2);
-  const side = CUBE_HALF * 2;
-  const surface = CUBE_HALF - SPACING / 2 + CUBIE / 2 + 0.01;
-  const per = Math.floor(tile / GLYPH_CELL);
-  Object.values(faceNormals).forEach((n, k) => {
-    const tx = k % 3;
-    const ty = Math.floor(k / 3);
-    const plane = new THREE.PlaneGeometry(side, side);
-    const uv = plane.attributes.uv;
-    for (let i = 0; i < uv.count; i++) {
-      uv.setXY(i, (tx + uv.getX(i)) / 3, (1 - ty + uv.getY(i)) / 2);
-    }
-    const mesh = new THREE.Mesh(plane, glyphs.material);
-    mesh.quaternion.setFromUnitVectors(zAxis, n);
-    mesh.position.copy(n).multiplyScalar(surface);
-    mesh.renderOrder = 1;
-    mesh.updateMatrix();
-    group.add(mesh);
-
-    for (let row = 0; row < per; row++) {
-      for (let col = 0; col < per; col++) {
-        const local = new THREE.Vector3(
-          ((col + 0.5) / per - 0.5) * side,
-          (0.5 - (row + 0.5) / per) * side,
-          0,
-        ).applyMatrix4(mesh.matrix);
-        glyphs.addCell(tx * tile + (col + 0.5) * GLYPH_CELL, ty * tile + (row + 0.5) * GLYPH_CELL, local, n);
-      }
-    }
+  // keys
+  const labels = [
+    { text: 'comic.snad', dark: false },
+    ...KEYS.map(([text, , , white]) => ({ text, dark: !!white })),
+    ...ARROWS.map(([text]) => ({ text, dark: false })),
+  ];
+  const atlas = createLabelAtlas(labels);
+  const labelMaterial = new THREE.MeshBasicMaterial({
+    map: atlas.texture,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -4,
   });
 
-  // scrambling
-  const pivot = new THREE.Group();
-  group.add(pivot);
+  const brand = new THREE.Mesh(labelGeometry(0.3, 0.3 / atlas.aspect, atlas.uvFor(0)), labelMaterial);
+  brand.position.set(0, SCREEN.y - SCREEN.h / 2 - 0.065, FRONT + 0.003);
+  group.add(brand);
+
+  const whiteKey = new THREE.MeshStandardMaterial({ color: 0xf2f2ee, roughness: 0.6 });
+  const darkKey = new THREE.MeshStandardMaterial({ color: 0x2e2e2e, roughness: 0.6 });
+  const keyGeometry = new RoundedBoxGeometry(KEY_W, 0.062, KEY_DEPTH, 2, 0.012);
+  const fnKeyGeometry = new RoundedBoxGeometry(KEY_W, 0.044, KEY_DEPTH, 2, 0.012);
+  const arrowGeometry = new RoundedBoxGeometry(0.08, 0.05, KEY_DEPTH, 2, 0.012);
+  const keys = [];
+
+  function addKey(geometry, material, x, y, labelIndex, width, height) {
+    const key = new THREE.Group();
+    key.position.set(x, y, FRONT + KEY_DEPTH / 2);
+    key.add(new THREE.Mesh(geometry, material));
+    const label = new THREE.Mesh(
+      labelGeometry(width * 0.92, (width * 0.92) / atlas.aspect, atlas.uvFor(labelIndex)),
+      labelMaterial,
+    );
+    label.position.z = KEY_DEPTH / 2 + 0.001;
+    label.scale.y = Math.min(1, (height * 0.95) / ((width * 0.92) / atlas.aspect));
+    key.add(label);
+    group.add(key);
+    keys.push({ key, press: 0 });
+  }
+
+  KEYS.forEach(([, col, row, white], i) => {
+    const x = (col - 2) * KEY_PITCH_X;
+    const y = KEY_TOP_ROW - row * KEY_PITCH_Y;
+    const fn = row === 0;
+    addKey(fn ? fnKeyGeometry : keyGeometry, white ? whiteKey : darkKey, x, y, i + 1, KEY_W, fn ? 0.044 : 0.062);
+  });
+
+  const padX = 1.5 * KEY_PITCH_X;
+  const padY = KEY_TOP_ROW - 1.5 * KEY_PITCH_Y;
+  ARROWS.forEach(([, dx, dy], i) => {
+    addKey(arrowGeometry, darkKey, padX + dx * 0.092, padY + dy * 0.052, 1 + KEYS.length + i, 0.08, 0.05);
+  });
+
+  // glyphs: one canvas over the whole front
+  const cols = 20;
+  const rows = Math.round((cols * CALC_H) / CALC_W);
+  const glyphs = createGlyphLayer(cols * GLYPH_CELL, rows * GLYPH_CELL);
+  const glyphPlane = new THREE.Mesh(new THREE.PlaneGeometry(CALC_W, CALC_H), glyphs.material);
+  glyphPlane.position.z = FRONT + KEY_DEPTH + 0.004;
+  glyphPlane.renderOrder = 3;
+  group.add(glyphPlane);
+  const zAxis = new THREE.Vector3(0, 0, 1);
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const local = new THREE.Vector3(
+        ((col + 0.5) / cols - 0.5) * CALC_W,
+        (0.5 - (row + 0.5) / rows) * CALC_H,
+        glyphPlane.position.z,
+      );
+      glyphs.addCell((col + 0.5) * GLYPH_CELL, (row + 0.5) * GLYPH_CELL, local, zAxis);
+    }
+  }
+
+  // poking it types a quick little sequence
   let queue = [];
-  let move = null;
+  let wait = 0;
 
-  // Reparent in the cube's local space instead of using attach(): the shuffle
-  // scales the cube to zero (and non-uniformly), which breaks world-matrix
-  // inverses and scatters the cubies.
-  function startMove(m) {
-    pivot.rotation.set(0, 0, 0);
-    for (const c of cubies) {
-      if (Math.round(c.position[m.axis] / SPACING) === m.layer) pivot.add(c);
-    }
-    move = { ...m, t: 0 };
-  }
-
-  function endMove() {
-    for (const c of [...pivot.children]) {
-      c.position.applyQuaternion(pivot.quaternion);
-      c.quaternion.premultiply(pivot.quaternion);
-      group.add(c);
-      snapCubie(c);
-    }
-    pivot.rotation.set(0, 0, 0);
-    move = null;
-  }
-
-  function scramble() {
-    if (queue.length || move) return;
-    const moves = [];
-    let last = null;
-    while (moves.length < SCRAMBLE_MOVES) {
-      const m = {
-        axis: AXES[Math.floor(Math.random() * 3)],
-        layer: Math.floor(Math.random() * 3) - 1,
-        dir: Math.random() < 0.5 ? 1 : -1,
-      };
-      if (last && m.axis === last.axis && m.layer === last.layer) continue;
-      moves.push(m);
-      last = m;
-    }
-    const undo = moves.map((m) => ({ ...m, dir: -m.dir })).reverse();
-    queue = [{ wait: 0.1 }, ...moves, { wait: 0.35 }, ...undo];
+  function type() {
+    const count = 4 + Math.floor(Math.random() * 4);
+    queue = Array.from({ length: count }, () => keys[Math.floor(Math.random() * keys.length)]);
+    queue.push(keys[KEYS.findIndex(([label]) => label === 'enter')]);
+    wait = 0.05;
   }
 
   function update(now, dt) {
-    if (!move && queue.length) {
-      const next = queue[0];
-      if (next.wait !== undefined) {
-        next.wait -= dt;
-        if (next.wait <= 0) queue.shift();
-      } else {
-        startMove(queue.shift());
+    if (queue.length) {
+      wait -= dt;
+      if (wait <= 0) {
+        queue.shift().press = 1;
+        wait = 0.09 + Math.random() * 0.05;
       }
     }
-    if (move) {
-      move.t = Math.min(1, move.t + dt / MOVE_TIME);
-      pivot.rotation[move.axis] = easeInOut(move.t) * move.dir * (Math.PI / 2);
-      if (move.t >= 1) endMove();
+    for (const k of keys) {
+      if (!k.press) continue;
+      k.press = Math.max(0, k.press - dt / PRESS_TIME);
+      k.key.position.z = FRONT + KEY_DEPTH / 2 - Math.sin(k.press * Math.PI) * KEY_DEPTH * 0.6;
     }
-    const busy = queue.length > 0 || move !== null;
-    faceMat.opacity = damp(faceMat.opacity, busy ? 0 : 1, 12, dt);
   }
 
+  // the shuffle animates the returned group's scale, so the pose lives on group
+  const root = new THREE.Group();
+  root.add(group);
   return {
-    name: 'cube',
+    name: 'calculator',
     group: root,
     glyphs: { ...glyphs, update: (_root, camera, rect) => glyphs.update(group, camera, rect) },
     update,
-    onEnter: scramble,
-    poke: scramble,
+    onEnter: type,
+    poke: type,
   };
 }
