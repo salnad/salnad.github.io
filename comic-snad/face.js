@@ -13,8 +13,10 @@ export const FACES = {
   shouting:   { mouth: 'O', rot: -10, size: 0.85, dy: 0,  brows: [26, 26], squint: 0.78, shake: true },
   interested: { mouth: 'w', rot: 0,   size: 0.9,  dy: 4,  brows: [16, 16], squint: 1 },
   smirk:      { mouth: 'r', rot: 90,  size: 0.8,  dy: 4,  brows: [28, 0],  squint: 0.92 },
+  // only reached through startDizzy(); its eyes are spinning "@"s
+  dizzy:      { mouth: '~', rot: 0,   size: 0.9,  dy: 34, brows: [0, 0],   squint: 1 },
 };
-export const OTHER_FACES = Object.keys(FACES).filter((f) => f !== 'normal');
+export const OTHER_FACES = Object.keys(FACES).filter((f) => f !== 'normal' && f !== 'dizzy');
 
 const INK = '#0b0b0b';
 export const FW = 1024; // face canvas
@@ -129,6 +131,8 @@ export const state = {
   nextBlink: 1.5,
   revertAt: null,
   hopKick: 0,
+  dizzy: 0,
+  dizzySpin: 0,
 };
 
 export function setFace(name, now) {
@@ -144,6 +148,11 @@ export function setFace(name, now) {
     state.mouthTo = next;
   }
   state.hopKick = 1;
+}
+
+export function startDizzy(now, duration) {
+  setFace('dizzy', now);
+  state.revertAt = now + duration;
 }
 
 export function blink(now) {
@@ -191,6 +200,17 @@ function drawEye(ctx, eye, cx, brow, openness, blinkT) {
   ctx.drawImage(eye.canvas, 0, 0, eye.w, dotH, cx - eye.w / 2, dotY, eye.w, dotH);
 }
 
+// an "@" in place of an "i" (eyeH is the full height of the "i")
+function drawSpinningEye(ctx, sprite, cx, eyeH, angle) {
+  const scale = (eyeH * 0.62) / sprite.h;
+  ctx.save();
+  ctx.translate(cx, EYE_BASE - eyeH / 2);
+  ctx.rotate(angle);
+  ctx.scale(scale, scale);
+  ctx.drawImage(sprite.canvas, -sprite.w / 2, -sprite.h / 2);
+  ctx.restore();
+}
+
 function drawMouth(ctx, sprites, spec, sx, sy, wobble) {
   const sprite = sprites[spec.mouth];
   const rad = (spec.rot * Math.PI) / 180;
@@ -220,8 +240,15 @@ function drawFace(ctx, sprites, now) {
   ctx.translate(shakeX, shakeY);
 
   const openness = state.squint * (1 - b);
-  drawEye(ctx, sprites.i, FW / 2 - EYE_X, state.browL, openness, b);
-  drawEye(ctx, sprites.i, FW / 2 + EYE_X, state.browR, openness, b);
+  // one face or the other: they trade places as dizziness crosses halfway,
+  // instead of both showing at once
+  if (state.dizzy >= 0.5) {
+    drawSpinningEye(ctx, sprites['@'], FW / 2 - EYE_X, sprites.i.h, state.dizzySpin);
+    drawSpinningEye(ctx, sprites['@'], FW / 2 + EYE_X, sprites.i.h, -state.dizzySpin + 0.8);
+  } else {
+    drawEye(ctx, sprites.i, FW / 2 - EYE_X, state.browL, openness, b);
+    drawEye(ctx, sprites.i, FW / 2 + EYE_X, state.browR, openness, b);
+  }
 
   const wobble = face.shake ? Math.sin(now * 32) * 0.05 * state.shake : 0;
   const t = state.mouthT;
@@ -242,7 +269,7 @@ function drawFace(ctx, sprites, now) {
 export async function createFace() {
   const family = await pickFaceFont();
   const sprites = {};
-  for (const ch of new Set(['i', ...Object.values(FACES).map((f) => f.mouth)])) {
+  for (const ch of new Set(['i', '@', ...Object.values(FACES).map((f) => f.mouth)])) {
     sprites[ch] = makeSprite(ch, family);
   }
   if (sprites.i.split === null || sprites.i.stemTop === null) {
@@ -268,6 +295,9 @@ export async function createFace() {
     state.shake = damp(state.shake, face.shake ? 1 : 0, 10, dt);
     state.mouthT = Math.min(1, state.mouthT + dt / 0.32);
     state.hopKick = damp(state.hopKick, 0, 3, dt);
+    // holds at full while dizzy, then drops; the eyes swap as it crosses halfway
+    state.dizzy = state.face === 'dizzy' ? Math.min(1, state.dizzy + dt * 8) : damp(state.dizzy, 0, 8, dt);
+    state.dizzySpin += dt * 4 * state.dizzy;
 
     drawFace(ctx, sprites, now);
     texture.needsUpdate = true;

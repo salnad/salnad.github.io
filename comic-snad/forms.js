@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { FW, FH } from './face.js';
+import { FW, FH, damp, setFace, startDizzy, blink, state } from './face.js';
 import { createGlyphLayer, GLYPH_CELL } from './glyphs.js';
 
 const faceMaterial = (texture) =>
@@ -286,7 +286,10 @@ export function createDisc(faceTexture) {
   );
   face.position.set(0, DISC_FACE_Y, DISC_FRONT + 0.004);
   face.renderOrder = 2;
-  group.add(face);
+  // the face spins around the hole when the disc spins out
+  const faceSpin = new THREE.Group();
+  faceSpin.add(face);
+  group.add(faceSpin);
 
   // RingGeometry's UVs map the full -R..R square onto the glyph canvas
   const size = 1024;
@@ -310,11 +313,46 @@ export function createDisc(faceTexture) {
     }
   }
 
-  function update(now, dt, tilt) {
-    discTexture.rotation = tilt.y * 2.5 - tilt.x * 2 + now * 0.08;
+  // the surprise: spin up slowly, then really fast. halfway through, the face
+  // switches to the dizzy "@" eyes, so it coasts to a stop already spinning them
+  let spinOut = null;
+
+  function surprise(now) {
+    spinOut = { start: now, swapped: false };
+    setFace('surprised', now);
+    state.revertAt = null;
   }
 
-  return { name: 'cd', group, glyphs, update };
+  function update(now, dt, tilt) {
+    let spin = 0;
+    if (spinOut) {
+      const t = (now - spinOut.start) / SPIN_OUT_TIME;
+      if (!spinOut.swapped && t >= 0.5) {
+        spinOut.swapped = true;
+        blink(now);
+        startDizzy(now, SPIN_OUT_TIME * (1 - t) + DIZZY_TIME);
+      }
+      if (t >= 1) spinOut = null;
+      else spin = spinOutCurve(t) * SPIN_OUT_TURNS * Math.PI * 2;
+    }
+    faceSpin.rotation.z = -spin;
+    discTexture.rotation = tilt.y * 2.5 - tilt.x * 2 + now * 0.08 + spin;
+  }
+
+  return { name: 'cd', group, glyphs, update, surprise, busy: () => spinOut !== null };
+}
+
+const SPIN_OUT_TIME = 3.2;
+const SPIN_OUT_TURNS = 7;
+const DIZZY_TIME = 3;
+// Cubic wind-up until SPIN_OUT_PEAK, then an ease-out with a matching speed,
+// so it creeps, whips around, and coasts to a stop on a whole turn.
+const SPIN_OUT_PEAK = 0.65;
+const SPIN_OUT_SPLIT = (2 * SPIN_OUT_PEAK) / (3 - SPIN_OUT_PEAK);
+function spinOutCurve(t) {
+  if (t < SPIN_OUT_PEAK) return SPIN_OUT_SPLIT * (t / SPIN_OUT_PEAK) ** 3;
+  const u = (t - SPIN_OUT_PEAK) / (1 - SPIN_OUT_PEAK);
+  return SPIN_OUT_SPLIT + (1 - SPIN_OUT_SPLIT) * (1 - (1 - u) ** 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -422,9 +460,12 @@ export function createCalculator(faceTexture) {
   group.position.y = 0.04;
   group.rotation.set(0.1, -0.28, 0, 'YXZ');
   group.scale.setScalar(1.04);
+  // body is what flips upside down for the surprise
+  const body = new THREE.Group();
+  group.add(body);
 
   const black = new THREE.MeshStandardMaterial({ color: 0x141414, roughness: 0.55, metalness: 0 });
-  group.add(new THREE.Mesh(new RoundedBoxGeometry(CALC_W, CALC_H, CALC_D, 4, 0.07), black));
+  body.add(new THREE.Mesh(new RoundedBoxGeometry(CALC_W, CALC_H, CALC_D, 4, 0.07), black));
 
   // screen: a dark bezel, a pale lcd, and a little printed name under it
   const bezel = new THREE.Mesh(
@@ -432,23 +473,29 @@ export function createCalculator(faceTexture) {
     new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 0.7 }),
   );
   bezel.position.set(0, SCREEN.y - 0.04, FRONT + 0.001);
-  group.add(bezel);
+  body.add(bezel);
 
   const lcd = new THREE.Mesh(
     roundedRect(SCREEN.w, SCREEN.h, 0.02),
     new THREE.MeshStandardMaterial({ color: 0xdcddd6, roughness: 0.9, emissive: 0x6d6e69 }),
   );
   lcd.position.set(0, SCREEN.y, FRONT + 0.002);
-  group.add(lcd);
+  body.add(lcd);
 
   // The face's ink spans about 420 x 400 px of the face canvas, a little below
   // its middle; size it to fit the screen with a margin and re-center it.
   const inkWidth = SCREEN.w * 0.38;
   const faceWidth = (inkWidth * FW) / 420;
-  const face = new THREE.Mesh(new THREE.PlaneGeometry(faceWidth, (faceWidth * FH) / FW), faceMaterial(faceTexture));
+  const faceMat = faceMaterial(faceTexture);
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(faceWidth, (faceWidth * FH) / FW), faceMat);
   face.position.set(0, SCREEN.y + (faceWidth / FW) * 12, FRONT + 0.004);
   face.renderOrder = 2;
-  group.add(face);
+  body.add(face);
+
+  // digits typed during the surprise replace the face on the screen
+  const display = createScreenText(SCREEN.w, SCREEN.h);
+  display.mesh.position.set(0, SCREEN.y, FRONT + 0.004);
+  body.add(display.mesh);
 
   // keys
   const labels = [
@@ -468,7 +515,7 @@ export function createCalculator(faceTexture) {
 
   const brand = new THREE.Mesh(labelGeometry(0.3, 0.3 / atlas.aspect, atlas.uvFor(0)), labelMaterial);
   brand.position.set(0, SCREEN.y - SCREEN.h / 2 - 0.065, FRONT + 0.003);
-  group.add(brand);
+  body.add(brand);
 
   const whiteKey = new THREE.MeshStandardMaterial({ color: 0xf2f2ee, roughness: 0.6 });
   const darkKey = new THREE.MeshStandardMaterial({ color: 0x2e2e2e, roughness: 0.6 });
@@ -488,7 +535,7 @@ export function createCalculator(faceTexture) {
     label.position.z = KEY_DEPTH / 2 + 0.001;
     label.scale.y = Math.min(1, (height * 0.95) / ((width * 0.92) / atlas.aspect));
     key.add(label);
-    group.add(key);
+    body.add(key);
     keys.push({ key, press: 0 });
   }
 
@@ -512,7 +559,7 @@ export function createCalculator(faceTexture) {
   const glyphPlane = new THREE.Mesh(new THREE.PlaneGeometry(CALC_W, CALC_H), glyphs.material);
   glyphPlane.position.z = FRONT + KEY_DEPTH + 0.004;
   glyphPlane.renderOrder = 3;
-  group.add(glyphPlane);
+  body.add(glyphPlane);
   const zAxis = new THREE.Vector3(0, 0, 1);
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < cols; col++) {
@@ -536,7 +583,45 @@ export function createCalculator(faceTexture) {
     wait = 0.05;
   }
 
+  // the surprise: type 01134, flip upside down so it reads "hELLO", flip back, grin
+  const keyFor = (label) => keys[KEYS.findIndex(([l]) => l === label)];
+  let hello = null;
+
+  function surprise(now) {
+    queue = [];
+    hello = { start: now, typed: 0 };
+    display.show('');
+    state.revertAt = null;
+  }
+
+  function updateHello(now) {
+    const t = now - hello.start;
+    const typed = Math.min(HELLO.length, Math.max(0, Math.floor((t - 0.35) / HELLO_KEY_GAP) + 1));
+    while (hello.typed < typed) {
+      keyFor(HELLO[hello.typed]).press = 1;
+      hello.typed++;
+      display.show(HELLO.slice(0, hello.typed));
+    }
+
+    const flipAt = 0.35 + HELLO.length * HELLO_KEY_GAP + 0.4;
+    const backAt = flipAt + HELLO_FLIP_TIME + HELLO_HOLD;
+    const doneAt = backAt + HELLO_FLIP_TIME;
+    const flip = (from) => easeInOutCubic(Math.min(1, Math.max(0, (t - from) / HELLO_FLIP_TIME)));
+    body.rotation.z = (flip(flipAt) + flip(backAt)) * Math.PI;
+
+    if (t >= doneAt) {
+      hello = null;
+      body.rotation.z = 0;
+      display.show(null);
+      setFace('smiley', now);
+      state.revertAt = now + 2.4;
+    }
+  }
+
   function update(now, dt) {
+    if (hello) updateHello(now);
+    faceMat.opacity = damp(faceMat.opacity, hello ? 0 : 1, hello ? 16 : 8, dt);
+
     if (queue.length) {
       wait -= dt;
       if (wait <= 0) {
@@ -557,9 +642,114 @@ export function createCalculator(faceTexture) {
   return {
     name: 'calculator',
     group: root,
-    glyphs: { ...glyphs, update: (_root, camera, rect) => glyphs.update(group, camera, rect) },
+    glyphs: { ...glyphs, update: (_root, camera, rect) => glyphs.update(body, camera, rect) },
     update,
     onEnter: type,
     poke: type,
+    surprise,
+    busy: () => hello !== null,
   };
+}
+
+const HELLO = '0.7734';
+const HELLO_KEY_GAP = 0.3;
+const HELLO_FLIP_TIME = 0.8;
+const HELLO_HOLD = 1.4;
+const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+// 7-segment lcd digits, like a calculator readout. a b c d e f g, top to middle.
+const SEGMENTS = {
+  0: 'abcdef', 1: 'bc', 2: 'abdeg', 3: 'abcdg', 4: 'bcfg',
+  5: 'acdfg', 6: 'acdefg', 7: 'abc', 8: 'abcdefg', 9: 'abcdfg',
+};
+const SEG_ON = '#1a1a1a';
+const SEG_OFF = '#c5c6bf';
+
+function segmentPath(ctx, x, y, length, thick, vertical) {
+  const t = thick / 2;
+  ctx.beginPath();
+  if (vertical) {
+    ctx.moveTo(x + t, y);
+    ctx.lineTo(x + thick, y + t);
+    ctx.lineTo(x + thick, y + length - t);
+    ctx.lineTo(x + t, y + length);
+    ctx.lineTo(x, y + length - t);
+    ctx.lineTo(x, y + t);
+  } else {
+    ctx.moveTo(x + t, y);
+    ctx.lineTo(x + length - t, y);
+    ctx.lineTo(x + length, y + t);
+    ctx.lineTo(x + length - t, y + thick);
+    ctx.lineTo(x + t, y + thick);
+    ctx.lineTo(x, y + t);
+  }
+  ctx.closePath();
+}
+
+function drawDigit(ctx, digit, x, y, w, h) {
+  const thick = h * 0.1;
+  const gap = h * 0.028;
+  const horiz = w - thick * 2 - gap * 2;
+  const vert = (h - thick * 3 - gap * 4) / 2;
+  const on = SEGMENTS[digit] || '';
+  const bars = {
+    a: [x + thick + gap, y, horiz, thick, false],
+    b: [x + w - thick, y + thick + gap, vert, thick, true],
+    c: [x + w - thick, y + thick * 2 + vert + gap * 3, vert, thick, true],
+    d: [x + thick + gap, y + h - thick, horiz, thick, false],
+    e: [x, y + thick * 2 + vert + gap * 3, vert, thick, true],
+    f: [x, y + thick + gap, vert, thick, true],
+    g: [x + thick + gap, y + thick + vert + gap * 2, horiz, thick, false],
+  };
+  for (const [name, box] of Object.entries(bars)) {
+    ctx.fillStyle = on.includes(name) ? SEG_ON : SEG_OFF;
+    segmentPath(ctx, ...box);
+    ctx.fill();
+  }
+}
+
+// Calculator readout; show(null) hides it. Upside down, 0.7734 reads "hELLO".
+function createScreenText(width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = Math.round((512 * height) / width);
+  const ctx = canvas.getContext('2d');
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), material);
+  mesh.renderOrder = 2;
+  mesh.visible = false;
+
+  function show(text) {
+    mesh.visible = text !== null;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (text) {
+      // sized for the five digits in 0.7734, so a digit stays the same width
+      const slots = HELLO.replace(/\./g, '').length;
+      const gapRatio = 0.22;
+      const digitW = (canvas.width * 0.8) / (slots + (slots - 1) * gapRatio);
+      const digitH = Math.min(canvas.height * 0.58, digitW / 0.5);
+      const gap = digitW * gapRatio;
+      const total = slots * digitW + (slots - 1) * gap;
+      const y = (canvas.height - digitH) / 2;
+      let x = (canvas.width - total) / 2;
+      for (const ch of text) {
+        if (ch === '.') {
+          const r = digitH * 0.065;
+          ctx.fillStyle = SEG_ON;
+          ctx.beginPath();
+          ctx.arc(x - gap * 0.5, y + digitH - r, r, 0, Math.PI * 2);
+          ctx.fill();
+          continue;
+        }
+        drawDigit(ctx, ch, x, y, digitW, digitH);
+        x += digitW + gap;
+      }
+    }
+    texture.needsUpdate = true;
+  }
+
+  return { mesh, show };
 }

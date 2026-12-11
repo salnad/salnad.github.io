@@ -6,6 +6,7 @@ import { createGlobe, createDisc, createCalculator } from './forms.js';
 
 const SHUFFLE_TIME = 1.7;
 const SHUFFLE_TURNS = 5;
+const SURPRISE_CHANCE = 0.1; // odds a poke sets off the form's little surprise
 
 const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const easeInOutCubicSlope = (t) => (t < 0.5 ? 12 * t * t : 3 * Math.pow(-2 * t + 2, 2));
@@ -186,7 +187,7 @@ async function main() {
   let shuffle = null;
 
   function startShuffle() {
-    if (shuffle) return;
+    if (shuffle || forms[current].busy?.()) return;
     const from = forms[current];
     const toIndex = (current + 1) % forms.length;
     const to = forms[toIndex];
@@ -205,13 +206,19 @@ async function main() {
     const r = container.getBoundingClientRect();
     const ndc = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
-    if (raycaster.intersectObject(forms[current].group, true).length) {
+    const form = forms[current];
+    if (form.busy?.()) return;
+    if (raycaster.intersectObject(form.group, true).length) {
       const now = clock.getElapsedTime();
+      if (form.surprise && Math.random() < SURPRISE_CHANCE) {
+        form.surprise(now);
+        return;
+      }
       const choices = OTHER_FACES.filter((f) => f !== state.face);
       setFace(choices[Math.floor(Math.random() * choices.length)], now);
       state.revertAt = now + rand(1.8, 2.6);
       blink(now);
-      forms[current].poke?.(now);
+      form.poke?.(now);
     }
   });
 
@@ -220,6 +227,7 @@ async function main() {
     setFace: (name) => FACES[name] && setFace(name, clock.getElapsedTime()),
     blink: () => blink(clock.getElapsedTime()),
     shuffle: startShuffle,
+    surprise: () => forms[current].surprise?.(clock.getElapsedTime()),
   };
 
   let last = 0;
