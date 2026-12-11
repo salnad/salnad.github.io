@@ -91,6 +91,18 @@ main {
   color: #fff;
 }
 
+.byline a {
+  color: inherit;
+  text-decoration: underline wavy #f53d3d;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+
+.byline a:focus-visible {
+  outline: 1px dotted #fff;
+  outline-offset: 2px;
+}
+
 #bot {
   width: min(80vw, 48vh, 440px);
   aspect-ratio: 1;
@@ -159,6 +171,11 @@ main {
 
 #cursor.visible {
   opacity: 1;
+}
+
+#cursor.alert {
+  font-family: 'Comic Sans MS', 'Comic Neue', cursive;
+  color: #f53d3d;
 }
 
 footer {
